@@ -328,9 +328,10 @@ ES = {
     "End shift & carry over": "Cerrar turno y pasar pendientes",
     "Everything on this board is finished or already carried over.": "Todo en este tablero está terminado o ya se pasó.",
     "🔚 End shift": "🔚 Cerrar turno", "{slot} ended": "{slot} cerrado",
-    "These **{n}** recipes didn't finish. They'll move to the top of **{slot}** with their status, reason and comment. "
-    "Finished recipes stay on this shift's record.":
-        "Estas **{n}** recetas no se terminaron. Pasarán arriba de **{slot}** con su estado, razón y comentario. "
+    "These **{n}** recipes didn't finish. They'll move to the top of **{slot}** with their status (Not ready keeps why). "
+    "Comments and the reasons picked here stay in this shift's history. Finished recipes stay on this shift's record.":
+        "Estas **{n}** recetas no se terminaron. Pasarán arriba de **{slot}** con su estado (No listo conserva el porqué). "
+        "Los comentarios y las razones elegidas aquí quedan en el historial de este turno. "
         "Las terminadas se quedan en el registro de este turno.",
     "↪ Carry over to {slot}": "↪ Pasar a {slot}",
     "Pick a reason for every recipe — missing {n}: ": "Elige una razón para cada receta — faltan {n}: ",
@@ -958,17 +959,23 @@ def carry_over(d: date, shift: str, items: pd.DataFrame, answers: dict, user: st
                 src_cells += [(r, col["reason"], reason), (r, col["comment"], comment), (r, col["carried"], True)]
             logs.append(item_log(it, "carried over", user, reason=reason, comment=comment))
             row = new_item(nd, ns, line, seq, it["recipe"], it["qty"], user, t, truthy(it.get("short")))
-            row.update(status=it["status"], reason=reason, comment=comment, carried_from=it["id"],
-                       started_at=t if it["status"] == "Running" else "")
+            # next shift starts clean: same status, no comments; a Not ready recipe keeps only why it's not ready.
+            # The end-of-shift reason + comment stay on this shift's record (History / activity log).
+            row.update(status=it["status"], reason=it["reason"] if it["status"] == "Not ready" else "", comment="",
+                       carried_from=it["id"], started_at=t if it["status"] == "Running" else "")
             new_rows.append(row)
     s.update_cells(src, src_cells)
     s.update_cells(dst, dst_cells)
     s.append(dst, [[row[c] for c in SCHED_COLS] for row in new_rows])
     write_logs(logs)
-    # line flags + notes follow the board unless the next board already has its own
+    # only priority lines carry over (lines down don't — next shift starts with every line clean);
+    # notes follow unless the next board already has its own
     core = load_core()
     flags, nflags = line_flags(core["lineday"], d, shift), line_flags(core["lineday"], nd, ns)
-    desired = {**{ln: f for ln, f in flags.items()}, **nflags}
+    desired = {ln: dict(f) for ln, f in nflags.items()}
+    for ln, f in flags.items():
+        if f.get("priority") and ln not in nflags:
+            desired[ln] = {"priority": True, "down": False, "down_reason": ""}
     save_flags(nd, ns, desired, nflags, user, log=False)
     notes, nrow = board_notes(core["boards"], d, shift), board_row(core["boards"], nd, ns)
     rows = [{"key": board_key(d, shift), "date": d.isoformat(), "shift": shift, "closed_by": user, "closed_at": t,
@@ -1545,8 +1552,9 @@ def _carryover_body(d: date, shift: str, user: str) -> None:
                     flash(_("{slot} ended", slot=slot_label(d, shift)))
                 st.rerun()
         return
-    st.markdown(_("These **{n}** recipes didn't finish. They'll move to the top of **{slot}** with their status, reason "
-                  "and comment. Finished recipes stay on this shift's record.", n=len(todo), slot=slot_label(nd, ns)))
+    st.markdown(_("These **{n}** recipes didn't finish. They'll move to the top of **{slot}** with their status "
+                  "(Not ready keeps why). Comments and the reasons picked here stay in this shift's history. "
+                  "Finished recipes stay on this shift's record.", n=len(todo), slot=slot_label(nd, ns)))
     with st.form("carryover_form", border=False):
         for line in LINE_IDS:
             li = todo[todo["line"] == line]
