@@ -44,13 +44,14 @@ LINE_ORDER = {i: n for n, i in enumerate(LINE_IDS)}
 GRID_LINES = [i for i, _, a in LINES if a in ("top", "bottom")]
 SIDE_LINES = [i for i, _, a in LINES if a == "side"]
 
-STATUSES = ["Not ready", "Ready", "Next", "Running", "Finished"]
-ICON = {"Not ready": "🔴", "Ready": "⚪", "Next": "🟡", "Running": "🟢", "Finished": "✅"}
+STATUSES = ["Not ready", "Ready", "Next", "Running", "Cut", "Finished"]
+ICON = {"Not ready": "🔴", "Ready": "⚪", "Next": "🟡", "Running": "🟢", "Cut": "✂️", "Finished": "✅"}
 STATUS_STYLE = {  # background, border, text, tag
     "Not ready": ("#fde4e2", "#d93025", "#a50e0e", "NOT READY"),
     "Ready": ("#ffffff", "#c3c9d2", "#1f2a37", "READY"),
     "Next": ("#fff3cd", "#e6a700", "#7a5600", "NEXT"),
     "Running": ("#dcf5e3", "#188038", "#0d5223", "RUNNING"),
+    "Cut": ("#fdebd3", "#c2570c", "#9a3412", "CUT"),
     "Finished": ("#eceff3", "#c3c9d2", "#7a8594", "DONE"),
 }
 # Reasons. Cook areas (Cook 1, Cook 2, Cole Slaw, Vortex) have their own "not ready" list.
@@ -60,7 +61,10 @@ NOT_READY_COOK = ["No carts", "Low temperatures", "High temperatures", "No totes
                   "No staff", "No food"]
 END_REASONS = ["No food", "Ran out of time", "Mechanical issues", "No staff", "No packing material"]  # end of shift
 END_REASONS_COOK = END_REASONS + ["No carts", "No totes", "No wet mix", "No dry spice"]
-REASONS = list(dict.fromkeys(NOT_READY_LINES + NOT_READY_COOK + END_REASONS_COOK))  # every reason, for reference
+CUT_REASONS = ["No packing material", "No food", "Not priority"]  # run stopped before finishing
+NEEDS_REASON = ("Not ready", "Cut")  # statuses that can't be saved without a reason
+CARRY_REASONS = ("No food", "Mechanical issues", "No packing material")  # only these move to the next shift
+REASONS = list(dict.fromkeys(NOT_READY_LINES + NOT_READY_COOK + END_REASONS_COOK + CUT_REASONS))  # every reason, for reference
 
 SHIFTS = ["1st", "2nd"]                 # in start-time order
 SHIFT_START = {"1st": 6, "2nd": 16}     # hour (24h) each shift starts
@@ -217,6 +221,14 @@ def not_ready_reasons(line: str) -> list[str]:
     return NOT_READY_COOK if line in COOK_AREAS else NOT_READY_LINES
 
 
+def status_reasons(status: str, line: str) -> list[str]:
+    return CUT_REASONS if status == "Cut" else not_ready_reasons(line)
+
+
+def carries(reason: str) -> bool:
+    return canon(reason, list(CARRY_REASONS)) in CARRY_REASONS
+
+
 def down_reasons(line: str) -> list[str]:
     return DOWN_REASONS_COOK if line in COOK_AREAS else DOWN_REASONS
 
@@ -261,6 +273,19 @@ ES = {
         "Igual que al agregar: `x6` para baches, `*` para short sheet", "Yes, delete this recipe": "Sí, borrar esta receta",
     "🗑️ Delete": "🗑️ Borrar", "Type one recipe.": "Escribe una sola receta.", "{r} updated": "{r} actualizada",
     "Tick the box to confirm.": "Marca la casilla para confirmar.", "{r} deleted": "{r} borrada",
+    "Cut": "Cortada", "CUT": "CORTADA", "Why was it cut?": "¿Por qué se cortó?", "Not priority": "No es prioridad",
+    "{r} → {s} ({why})": "{r} → {s} ({why})", "{s} needs a reason.": "{s} necesita una razón.",
+    "⬆ Line back up": "⬆ Línea en marcha otra vez", "{line} is back up": "{line} está en marcha otra vez",
+    "stays on this shift": "se queda en este turno", "Cut recipes": "Recetas cortadas",
+    "→ moves to next shift": "→ pasa al siguiente turno", "→ stays on this shift": "→ se queda en este turno",
+    "These **{n}** recipes didn't finish. Only the ones with **No food**, **Mechanical issues** or **No packing material** "
+    "move to the top of **{slot}**, with their status (Not ready keeps why). Any other reason keeps them on this shift's "
+    "history only. Comments stay in history too.":
+        "Estas **{n}** recetas no se terminaron. Solo las que tengan **Sin comida**, **Problemas mecánicos** o **Sin material "
+        "de empaque** pasan arriba de **{slot}**, con su estado (No listo conserva el porqué). Con cualquier otra razón se "
+        "quedan solo en el historial de este turno. Los comentarios también quedan en el historial.",
+    "Shift ended — {n} recipes carried to {slot}, {k} kept in this shift's history":
+        "Turno cerrado — {n} recetas pasadas a {slot}, {k} quedan en el historial de este turno",
     "✕ Line down": "✕ Línea parada", "✓ Resolved": "✓ Resuelto", "✓ resolved": "✓ resuelto",
     "{r}: resolved": "{r}: resuelto",
     "Clear the reason and comment from the board — it stays in Latest from the floor":
@@ -943,26 +968,35 @@ def carry_over(d: date, shift: str, items: pd.DataFrame, answers: dict, user: st
     dst_rows = src_rows if dst == src else {v: i + 1 for i, v in enumerate(s.col_values(dst))}
     nxt = board_items(load_sched(mk(nd)), nd, ns)
     src_cells, dst_cells, new_rows, logs = [], [], [], []
+    dropped = 0
     for line in LINE_IDS:
         li = items[items["line"] == line] if not items.empty else items
         if li.empty:
             continue
-        n = len(li)
-        if not nxt.empty:  # push what's already planned on the next board below the carry-over
+        recs = li.to_dict("records")
+        moving = [it for it in recs if carries(answers[it["id"]][0])]  # only No food / Mechanical / No packing
+        if moving and not nxt.empty:  # push what's already planned on the next board below the carry-over
             for e in nxt[nxt["line"] == line].to_dict("records"):
                 if e["id"] in dst_rows:
-                    dst_cells.append((dst_rows[e["id"]], col["seq"], int(e["_seq"]) + n))
-        for seq, it in enumerate(li.to_dict("records"), 1):
+                    dst_cells.append((dst_rows[e["id"]], col["seq"], int(e["_seq"]) + len(moving)))
+        for it in recs:
             reason, comment = answers[it["id"]]
             r = src_rows.get(it["id"])
+            if it not in moving:  # stays on this shift's record only
+                dropped += 1
+                if r:
+                    src_cells += [(r, col["reason"], reason), (r, col["comment"], comment), (r, col["carried"], "DROPPED")]
+                logs.append(item_log(it, "not carried", user, reason=reason, comment=comment))
+                continue
             if r:
                 src_cells += [(r, col["reason"], reason), (r, col["comment"], comment), (r, col["carried"], True)]
             logs.append(item_log(it, "carried over", user, reason=reason, comment=comment))
-            row = new_item(nd, ns, line, seq, it["recipe"], it["qty"], user, t, truthy(it.get("short")))
+            row = new_item(nd, ns, line, moving.index(it) + 1, it["recipe"], it["qty"], user, t, truthy(it.get("short")))
             # next shift starts clean: same status, no comments; a Not ready recipe keeps only why it's not ready.
-            # The end-of-shift reason + comment stay on this shift's record (History / activity log).
-            row.update(status=it["status"], reason=it["reason"] if it["status"] == "Not ready" else "", comment="",
-                       carried_from=it["id"], started_at=t if it["status"] == "Running" else "")
+            # A Cut recipe that moves comes back as Ready. The end-of-shift reason + comment stay in History.
+            status = "Ready" if it["status"] == "Cut" else it["status"]
+            row.update(status=status, reason=it["reason"] if status == "Not ready" else "", comment="",
+                       carried_from=it["id"], started_at=t if status == "Running" else "")
             new_rows.append(row)
     s.update_cells(src, src_cells)
     s.update_cells(dst, dst_cells)
@@ -985,7 +1019,7 @@ def carry_over(d: date, shift: str, items: pd.DataFrame, answers: dict, user: st
                      "updated_by": user, "updated_at": t})
     upsert("boards", BOARD_COLS, rows)
     refresh()
-    return len(new_rows), nd, ns
+    return len(new_rows), nd, ns, dropped
 
 
 def save_flags(d: date, shift: str, desired: dict, current: dict, user: str, log: bool = True) -> bool:
@@ -1001,6 +1035,10 @@ def save_flags(d: date, shift: str, desired: dict, current: dict, user: str, log
                 logs.append({"ts": stamp(), "date": d.isoformat(), "shift": shift, "line": line, "item_id": "",
                              "recipe": "", "action": "line down", "from_status": "", "to_status": "",
                              "reason": reason, "comment": "", "user": user})
+            elif log and have.get("down") and not want.get("down"):
+                logs.append({"ts": stamp(), "date": d.isoformat(), "shift": shift, "line": line, "item_id": "",
+                             "recipe": "", "action": "line up", "from_status": "", "to_status": "",
+                             "reason": have.get("down_reason") or "", "comment": "", "user": user})
     upsert("lineday", LINEDAY_COLS, rows)
     if logs:
         write_logs(logs)
@@ -1157,8 +1195,8 @@ def floor_feed(log: pd.DataFrame, d: date, shift: str) -> list[dict]:
         return []
     lg = log[(log["date"] == d.isoformat()) & (log["shift"] == shift)]
     has_text = (lg["reason"].str.strip() != "") | (lg["comment"].str.strip() != "")
-    keep = (((lg["action"] == "note") & has_text) | ((lg["action"] == "status") & (lg["to_status"] == "Not ready"))
-            | lg["action"].isin(["carried over", "line down", "resolved"]))
+    keep = (((lg["action"] == "note") & has_text) | ((lg["action"] == "status") & lg["to_status"].isin(NEEDS_REASON))
+            | lg["action"].isin(["carried over", "not carried", "line down", "line up", "resolved"]))
     return lg[keep].sort_values("ts", ascending=False).to_dict("records")
 
 
@@ -1194,6 +1232,8 @@ def render_board(d: date, shift: str, items: pd.DataFrame, flags: dict, notes: s
     def feed_row(r: dict) -> str:
         if r["action"] == "line down":
             what = f'{_("✕ Line down")}: <b class="why">{e(_(r["reason"]))}</b>'
+        elif r["action"] == "line up":
+            what = f'<b class="ok">{_("⬆ Line back up")}</b>' + (f' <span class="who">{e(_(r["reason"]))}</span>' if r["reason"] else "")
         elif r["action"] == "resolved":
             what = e(r["recipe"]) + f' <b class="ok">{_("✓ resolved")}</b>' \
                 + (f' <span class="who">{e(_(r["reason"]))}' + (f' — {e(r["comment"])}' if r["comment"] else "") + '</span>'
@@ -1201,7 +1241,9 @@ def render_board(d: date, shift: str, items: pd.DataFrame, flags: dict, notes: s
         else:
             what = e(r["recipe"]) + (f' <b class="why">{e(_(r["reason"]))}</b>' if r["reason"] else "") \
                 + (f' — {e(r["comment"])}' if r["comment"] else "") \
-                + (f' <span class="who">{_("↪ carried over")}</span>' if r["action"] == "carried over" else "")
+                + (f' <span class="who">{_("↪ carried over")}</span>' if r["action"] == "carried over" else "") \
+                + (f' <span class="who">{_("stays on this shift")}</span>' if r["action"] == "not carried" else "") \
+                + (f' <span class="who">✂ {_("Cut")}</span>' if r["action"] == "status" and r["to_status"] == "Cut" else "")
         return (f'<div><time>{e(r["ts"][11:16])}</time><b>{e(line_name(r["line"]))}</b> · {what} '
                 f'<span class="who">({e(r["user"])})</span></div>')
 
@@ -1358,11 +1400,11 @@ def on_status(item: dict, key: str, user: str) -> None:
     new = st.session_state.get(key)
     if not new or new == item["status"]:
         return
-    if new == "Not ready":  # reason is required — ask in a dialog before saving
-        st.session_state["_notready"] = {"item": item, "key": key, "user": user}
+    if new in NEEDS_REASON:  # reason is required — ask in a dialog before saving
+        st.session_state["_notready"] = {"item": item, "key": key, "user": user, "status": new}
         return
     ch = {"status": new}
-    if item["status"] == "Not ready":
+    if item["status"] in NEEDS_REASON:
         ch["reason"] = ""
     if safe(update_item, item, ch, user, "status"):
         flash(_("{r} → {s}", r=item["recipe"], s=_(new)))
@@ -1384,16 +1426,17 @@ def cancel_notready() -> None:
 
 
 def notready_dialog() -> None:
-    st.dialog(_("Why is it not ready?"), on_dismiss=cancel_notready)(_notready_body)()
+    title = _("Why was it cut?") if st.session_state.get("_notready", {}).get("status") == "Cut" else _("Why is it not ready?")
+    st.dialog(title, on_dismiss=cancel_notready)(_notready_body)()
 
 
 def _notready_body() -> None:
     p = st.session_state.get("_notready")
     if not p:
         return
-    it = p["item"]
+    it, new = p["item"], p.get("status", "Not ready")
     st.markdown(f"**{line_name(it['line'])} · {it['recipe']}**")
-    reason = st.selectbox(_("Reason (required)"), not_ready_reasons(it["line"]), index=None,
+    reason = st.selectbox(_("Reason (required)"), status_reasons(new, it["line"]), index=None,
                           placeholder=_("Pick a reason"), format_func=_)
     comment = st.text_area(_("Comment (optional)"), it["comment"], height=80)
     c1, c2 = st.columns(2)
@@ -1402,9 +1445,9 @@ def _notready_body() -> None:
             st.error(_("Pick a reason first."))
             return
         st.session_state.pop("_notready", None)
-        if safe(update_item, it, {"status": "Not ready", "reason": reason, "comment": comment.strip()},
+        if safe(update_item, it, {"status": new, "reason": reason, "comment": comment.strip()},
                 p["user"], "status"):
-            flash(_("{r} → Not ready ({why})", r=it["recipe"], why=_(reason)))
+            flash(_("{r} → {s} ({why})", r=it["recipe"], s=_(new), why=_(reason)))
         st.rerun()
     if c2.button(_("Cancel"), width="stretch"):
         cancel_notready()
@@ -1461,9 +1504,10 @@ def item_row(it: dict, user: str, items: pd.DataFrame) -> None:
     sub = " · ".join(x for x in (_(it["reason"]) if it["reason"] else "", it["comment"]) if x)
     if sub:
         c1.caption(sub)
-        if c1.button(_("✓ Resolved"), key=f"res_{it['id']}_{it['updated_at']}", type="tertiary",
-                     help=_("Clear the reason and comment from the board — it stays in Latest from the floor")):
-            ch = {"reason": "", "comment": ""}
+        if (it["status"] != "Cut" or it["comment"]) and \
+                c1.button(_("✓ Resolved"), key=f"res_{it['id']}_{it['updated_at']}", type="tertiary",
+                          help=_("Clear the reason and comment from the board — it stays in Latest from the floor")):
+            ch = {"comment": ""} if it["status"] == "Cut" else {"reason": "", "comment": ""}
             if it["status"] == "Not ready":
                 ch["status"] = "Ready"  # resolved means it can run now
             if safe(update_item, it, ch, user, "resolved"):
@@ -1480,15 +1524,15 @@ def item_row(it: dict, user: str, items: pd.DataFrame) -> None:
     with c3.popover(_("💬 Comments"), help=_("Reason and comment — carried to the next shift")):
         with st.form(f"note_{it['id']}_{it['updated_at']}", border=False):
             st.markdown(_("**Comments · {r}**", r=it["recipe"]))
-            base = not_ready_reasons(it["line"]) if it["status"] == "Not ready" else end_reasons(it["line"])
+            base = status_reasons(it["status"], it["line"]) if it["status"] in NEEDS_REASON else end_reasons(it["line"])
             cur = canon(it["reason"], base)
             opts = with_current(base, cur)
             reason = st.selectbox(_("Reason"), opts, index=opts.index(cur) if cur in opts else None,
                                   placeholder=_("Pick a reason"), format_func=_)
             comment = st.text_area(_("Comment"), it["comment"], height=80, placeholder=_("What happened, what's needed…"))
             if st.form_submit_button(_("Save"), type="primary"):
-                if it["status"] == "Not ready" and not reason:
-                    st.error(_("Not ready needs a reason."))
+                if it["status"] in NEEDS_REASON and not reason:
+                    st.error(_("{s} needs a reason.", s=_(it["status"])))
                     return
                 if safe(update_item, it, {"reason": reason or "", "comment": comment.strip()}, user, "note"):
                     flash(_("Comments saved on {r}", r=it["recipe"]))
@@ -1542,7 +1586,9 @@ def carryover_dialog(d: date, shift: str, user: str) -> None:
 
 def _carryover_body(d: date, shift: str, user: str) -> None:
     items = board_items(load_sched(mk(d)), d, shift)
-    todo = items[(items["status"] != "Finished") & (~items["carried"].map(truthy))] if not items.empty else items
+    # not finished and not handled yet (carried = TRUE when moved, DROPPED when kept on this shift)
+    todo = items[(items["status"] != "Finished") & (items["carried"].astype(str).str.strip() == "")] \
+        if not items.empty else items
     nd, ns = next_slot(d, shift)
     if todo.empty:
         st.success(_("Everything on this board is finished or already carried over."))
@@ -1552,12 +1598,14 @@ def _carryover_body(d: date, shift: str, user: str) -> None:
                     flash(_("{slot} ended", slot=slot_label(d, shift)))
                 st.rerun()
         return
-    st.markdown(_("These **{n}** recipes didn't finish. They'll move to the top of **{slot}** with their status "
-                  "(Not ready keeps why). Comments and the reasons picked here stay in this shift's history. "
-                  "Finished recipes stay on this shift's record.", n=len(todo), slot=slot_label(nd, ns)))
+    cut, ask = todo[todo["status"] == "Cut"], todo[todo["status"] != "Cut"]
+    st.markdown(_("These **{n}** recipes didn't finish. Only the ones with **No food**, **Mechanical issues** or "
+                  "**No packing material** move to the top of **{slot}**, with their status (Not ready keeps why). "
+                  "Any other reason keeps them on this shift's history only. Comments stay in history too.",
+                  n=len(todo), slot=slot_label(nd, ns)))
     with st.form("carryover_form", border=False):
         for line in LINE_IDS:
-            li = todo[todo["line"] == line]
+            li = ask[ask["line"] == line]
             if li.empty:
                 continue
             st.markdown(f"**{line_name(line)}**")
@@ -1570,19 +1618,26 @@ def _carryover_body(d: date, shift: str, user: str) -> None:
                              placeholder=_("Reason (required)"), format_func=_)
                 c3.text_input(_("Comment"), it["comment"], key=f"co_c_{it['id']}", label_visibility="collapsed",
                               placeholder=_("Comment (optional)"))
+        if not cut.empty:  # cut recipes already have their reason — it decides on its own
+            st.markdown(f"**✂️ {_('Cut recipes')}**")
+            for it in cut.to_dict("records"):
+                where = _("→ moves to next shift") if carries(it["reason"]) else _("→ stays on this shift")
+                st.markdown(f"{line_name(it['line'])} · {it['recipe']} — {_(it['reason']) or '—'} {where}")
         go = st.form_submit_button(_("↪ Carry over to {slot}", slot=slot_label(nd, ns)), type="primary")
     if go:
         ss = st.session_state
-        missing = [f"{line_name(r['line'])} · {r['recipe']}" for r in todo.to_dict("records") if not ss.get(f"co_r_{r['id']}")]
+        missing = [f"{line_name(r['line'])} · {r['recipe']}" for r in ask.to_dict("records") if not ss.get(f"co_r_{r['id']}")]
         if missing:
             st.error(_("Pick a reason for every recipe — missing {n}: ", n=len(missing)) + ", ".join(missing[:8])
                      + ("…" if len(missing) > 8 else ""))
             return
-        answers = {r["id"]: (ss[f"co_r_{r['id']}"], ss.get(f"co_c_{r['id']}", "").strip()) for r in todo.to_dict("records")}
+        answers = {r["id"]: (ss[f"co_r_{r['id']}"], ss.get(f"co_c_{r['id']}", "").strip()) for r in ask.to_dict("records")}
+        answers.update({r["id"]: (r["reason"], r["comment"]) for r in cut.to_dict("records")})
         res = safe(carry_over, d, shift, todo, answers, user)
         if res:
-            n, rd, rs = res
-            flash(_("Shift ended — {n} recipes carried to {slot}", n=n, slot=slot_label(rd, rs)))
+            n, rd, rs, kept = res
+            flash(_("Shift ended — {n} recipes carried to {slot}, {k} kept in this shift's history",
+                    n=n, slot=slot_label(rd, rs), k=kept))
         st.rerun()
 
 
@@ -1653,7 +1708,7 @@ def lead_page() -> None:
         st.warning(_("No lines could be read for you. In the **leads** tab, column **lines** should look like "
                      "`1-9`, `7, 8, 9` or `ALL` (format the column as Plain text). Then sign out and back in."))
         return
-    with_items = [ln for ln in mine if not items.empty and (items["line"] == ln).any()]
+    with_items = [ln for ln in mine if (not items.empty and (items["line"] == ln).any()) or flags.get(ln, {}).get("down")]
     default = mine if len(mine) <= 6 else (with_items or mine)
     c2, c3, _sp2 = st.columns([1, 1.6, 2], vertical_alignment="bottom")
     show = st.multiselect(_("Lines"), mine, default=default, format_func=line_name, key=f"lead_lines_{u['name']}_{lang()}")
@@ -1695,9 +1750,18 @@ def lead_page() -> None:
             done = int((li["status"] == "Finished").sum()) if len(li) else 0
             h1.markdown(f"#### {line_name(line)} <span style='font-size:.8rem;color:#5f6b7a'>"
                         f"{_('{a}/{b} done', a=done, b=len(li))}{tags}</span>", unsafe_allow_html=True)
-            dk = f"down_{line}_{d}_{shift}_{f.get('down', False)}_{st.session_state.get('nonce_down_' + line, 0)}_{lang()}"
-            h2.toggle(_("Line down"), value=f.get("down", False), key=dk,
-                      on_change=on_toggle_down, args=(d, shift, line, dk, flags, u["name"]))
+            if f.get("down"):
+                if h2.button(_("⬆ Line back up"), key=f"up_{line}_{d}_{shift}", width="stretch"):
+                    desired = {ln: dict(v) for ln, v in flags.items()}
+                    desired[line].update(down=False, down_reason="")
+                    if safe(save_flags, d, shift, desired, flags, u["name"]):
+                        flash(_("{line} is back up", line=line_name(line)))
+                    refresh()
+                    st.rerun()
+            else:
+                dk = f"down_{line}_{d}_{shift}_{f.get('down', False)}_{st.session_state.get('nonce_down_' + line, 0)}_{lang()}"
+                h2.toggle(_("Line down"), value=False, key=dk,
+                          on_change=on_toggle_down, args=(d, shift, line, dk, flags, u["name"]))
             for it in li.to_dict("records"):
                 item_row(it, u["name"], items)
             with st.form(f"add_{line}_{d}_{shift}", clear_on_submit=True, border=False):
