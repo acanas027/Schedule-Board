@@ -54,14 +54,14 @@ STATUS_STYLE = {  # background, border, text, tag
     "Cut": ("#fdebd3", "#c2570c", "#9a3412", "CUT"),
     "Finished": ("#eceff3", "#c3c9d2", "#7a8594", "DONE"),
 }
-# Reasons. Cook areas (Cook 1, Cook 2, Cole Slaw, Vortex) have their own "not ready" list.
+# . Cook areas (Cook 1, Cook 2, Cole Slaw, Vortex) have their own "not ready" list.
 COOK_AREAS = ("C1", "C2", "CS", "VX", "MB")  # use the cook-area reason lists
 NOT_READY_LINES = ["No food", "No packing material", "Mixing working on it", "Mixing waiting for product"]
 NOT_READY_COOK = ["No carts", "Low temperatures", "High temperatures", "No totes", "No wet mix", "No dry spice",
                   "No staff", "No food"]
 END_REASONS = ["No food", "Ran out of time", "Mechanical issues", "No staff", "No packing material"]  # end of shift
 END_REASONS_COOK = END_REASONS + ["No carts", "No totes", "No wet mix", "No dry spice"]
-CUT_REASONS = ["No packing material", "No food", "Not priority"]  # run stopped before finishing
+CUT_REASONS = ["No packing material", "No food", "Not priority" , "Cleaning Hopper"]  # run stopped before finishing
 NEEDS_REASON = ("Not ready", "Cut")  # statuses that can't be saved without a reason
 CARRY_REASONS = ("No food", "Mechanical issues", "No packing material")  # only these move to the next shift
 REASONS = list(dict.fromkeys(NOT_READY_LINES + NOT_READY_COOK + END_REASONS_COOK + CUT_REASONS))  # every reason, for reference
