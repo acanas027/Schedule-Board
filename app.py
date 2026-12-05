@@ -61,7 +61,7 @@ NOT_READY_COOK = ["No carts", "Low temperatures", "High temperatures", "No totes
                   "No staff", "No food"]
 END_REASONS = ["No food", "Ran out of time", "Mechanical issues", "No staff", "No packing material"]  # end of shift
 END_REASONS_COOK = END_REASONS + ["No carts", "No totes", "No wet mix", "No dry spice"]
-CUT_REASONS = ["No packing material", "No food", "Not priority" , "Cleaning Hopper"]  # run stopped before finishing
+CUT_REASONS = ["No packing material", "No food", "Not priority" , "Cleaning Hopper", "Need to open other line"]  # run stopped before finishing
 NEEDS_REASON = ("Not ready", "Cut")  # statuses that can't be saved without a reason
 CARRY_REASONS = ("No food", "Mechanical issues", "No packing material")  # only these move to the next shift
 REASONS = list(dict.fromkeys(NOT_READY_LINES + NOT_READY_COOK + END_REASONS_COOK + CUT_REASONS))  # every reason, for reference
@@ -75,7 +75,7 @@ SESSION_HOURS = 12                      # how long a sign-in lasts (survives ref
 REFRESH_SECONDS = 15                    # board auto-refresh
 CACHE_SECONDS = 10                      # shared read cache (protects Sheets quota)
 FLAG_KEYS = ("down", "priority")
-DOWN_REASONS = ["Not scheduled", "Finished schedule", "Mechanical issues", "No food", "No packing material", "No staff"]
+DOWN_REASONS = ["Not scheduled", "Finished schedule", "Need to open other line" "Mechanical issues", "No food", "No packing material", "No staff"]
 DOWN_REASONS_COOK = NOT_READY_COOK + ["Mechanical issues"]  # Cook 1, Cook 2, Cole Slaw, Vortex
 
 # Sheet tabs (schedule_YYYY_MM and log_YYYY_MM are created per month)
