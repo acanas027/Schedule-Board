@@ -75,7 +75,7 @@ SESSION_HOURS = 12                      # how long a sign-in lasts (survives ref
 REFRESH_SECONDS = 15                    # board auto-refresh
 CACHE_SECONDS = 10                      # shared read cache (protects Sheets quota)
 FLAG_KEYS = ("down", "priority")
-DOWN_REASONS = ["Not scheduled", "Finished schedule", "Need to open other line" "Mechanical issues", "No food", "No packing material", "No staff"]
+DOWN_REASONS = ["Not scheduled", "Finished schedule", "Need to open other line" , "Mechanical issues", "No food", "No packing material", "No staff"]
 DOWN_REASONS_COOK = NOT_READY_COOK + ["Mechanical issues"]  # Cook 1, Cook 2, Cole Slaw, Vortex
 
 # Sheet tabs (schedule_YYYY_MM and log_YYYY_MM are created per month)
